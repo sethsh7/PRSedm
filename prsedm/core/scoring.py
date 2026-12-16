@@ -7,8 +7,18 @@ import pysam
 
 
 def score_geno(record, variant_row, samples, mode):
-    effect_allele = variant_row["effect_allele"]
-    beta = variant_row["beta"]
+    dosage, ref = reference_dosage(record, samples, mode)
+    return scores_from_dosage(dosage, ref, variant_row["effect_allele"], variant_row["beta"])
+
+
+def scores_from_dosage(dosage, ref, effect_allele, beta):
+    scores = beta * (dosage if effect_allele == ref else 2 - dosage)
+    scores[np.isnan(scores)] = 0
+    return scores
+
+
+def reference_dosage(record, samples, mode):
+    """Reference-allele dosage with missingness intact for reuse across PRSs."""
 
     if isinstance(record, dict):
         if record.get("type") != "synthetic_ref":
@@ -28,6 +38,13 @@ def score_geno(record, variant_row, samples, mode):
 
         if mode == "GT":
             samples_data = record.samples
+            if len(record.alleles) == 2:
+                calls = (samples_data[s]["GT"] for s in samples)
+                dosage = np.fromiter(
+                    (2-call[0]-call[1] if call is not None and len(call)>=2
+                     and call[0] in (0,1) and call[1] in (0,1) else np.nan for call in calls),
+                    dtype=float, count=len(samples))
+                return dosage, ref
             gt = np.array([samples_data[s]["GT"] for s in samples], dtype=object)
             dosage = np.full(len(samples), np.nan, dtype=float)
 
@@ -54,9 +71,7 @@ def score_geno(record, variant_row, samples, mode):
         else:
             raise ValueError(f"Invalid mode '{mode}'")
 
-    scores = beta * (dosage if effect_allele == ref else 2 - dosage)
-    scores[np.isnan(scores)] = 0
-    return scores
+    return dosage, ref
 
 
 def score_multiallelic_gt(site, samples):

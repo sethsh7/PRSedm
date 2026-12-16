@@ -10,6 +10,7 @@ from .grouped_scoring import score_grouped
 from .hla_int_grs import score_int_hla
 from .SQL.get_dm_sql import get_dm_sql, get_dm_meta
 from ..core.score_bcf import score_bcf
+from ..core.score_many import score_bcf_many
 from ..core.utilities import (
     configure_logging,
     fetch_db,
@@ -152,6 +153,7 @@ def process_flag(flag, meta, db_path, config, full=False, proxy_df=None):
             variant_log_path=variant_log_path,
             prs_name=flag,
             full=full,
+            totals_only=not full,
         )
 
         rename_map = {}
@@ -219,11 +221,37 @@ def gen_dm(
     proxy_df = load_proxy_substitutions(proxy) if proxy else None
 
     outputs = []
-    for flag in scores.split(","):
+    requested = scores.split(",")
+    additive = list(dict.fromkeys(flag for flag in requested if flag in meta
+                                 and meta[flag].get("method", "additive") == "additive"))
+    joint_outputs = {}
+    if not full and len(additive) > 1:
+        beds = {}
+        for flag in additive:
+            bed = fetch_db(db_path, meta[flag]["db_table"])
+            beds[flag] = apply_proxy_substitutions(bed, proxy_df, config.build) if proxy_df is not None else bed
+        joint, joint_stats, _ = score_bcf_many(
+            config.bcf, beds, col=config.col, build=config.build, estimate=config.refbcf,
+            ntasks=config.ntasks, batch_size=config.batch_size,
+            log_paths={flag:make_variant_log_path(config.bcf,flag) for flag in additive})
+        for flag in additive:
+            result = joint[flag].rename(columns={"sum":flag+"__total"})
+            column = flag+"__total"
+            if joint_stats[flag][2] == 0:
+                low = meta[flag].get("min", result[column].min())
+                high = meta[flag].get("max", result[column].max())
+                result[flag+"__norm"] = (result[column]-low)/(high-low)
+            else:
+                logging.warning("Skipping normalization for '%s' because one or more variants were missing", flag)
+            joint_outputs[flag] = result
+    for flag in requested:
         if flag not in meta:
             logging.warning(f"Flag '{flag}' not found in metadata. Skipping.")
             continue
-        outputs.append(process_flag(flag, meta, db_path, config, full, proxy_df))
+        if flag in joint_outputs:
+            outputs.append(joint_outputs[flag])
+        else:
+            outputs.append(process_flag(flag, meta, db_path, config, full, proxy_df))
 
     result = pd.concat(outputs, axis=1) if outputs else pd.DataFrame()
     logging.info("PRS score generation completed.")
@@ -232,7 +260,9 @@ def gen_dm(
 
 def main():
     """Main CLI entry point."""
+    from .. import __version__
     parser = argparse.ArgumentParser(description="Calculate predefined DM-related PRS.")
+    parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
     parser.add_argument(
         "--vcf",
         help="Path to a vcf(.gz)/bcf file, or text file mapping BCF files to contigs.",

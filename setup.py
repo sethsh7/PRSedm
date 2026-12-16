@@ -6,7 +6,7 @@ long_description = (this_directory / "README.md").read_text(encoding="utf-8")
 
 setup(
     name="prsedm",
-    version="1.3.0",
+    version="1.4.0.dev20261026",
     description=(
         "PRSedm (Polygenic Risk Score Extension for Diabetes Mellitus) "
         "is a package for local and remote generation of "

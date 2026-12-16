@@ -24,6 +24,8 @@ def make_batches(snplist, batch_size=5000):
     Split SNP list into contig-specific batches (batch_size only) with minimal logging,
     then interleave batches from different contigs to spread I/O across files.
     """
+    if int(batch_size) < 1:
+        raise ValueError("batch_size must be positive")
     contig_batches = []
 
     # First, create batches per contig
@@ -64,6 +66,8 @@ def score_bcf(
     variant_log_path=None,
     prs_name=None,
     full=False,
+    totals_only=False,
+    fetch_mode="auto",
 ):
     """
     Score variants from BCF files with optional estimation of missing variants.
@@ -75,6 +79,10 @@ def score_bcf(
                     - Write the full variant matrix to disk per batch
                     - Still maintains PRS sum
     """
+    if int(ntasks) < 1:
+        raise ValueError("ntasks must be positive")
+    if full and totals_only:
+        raise ValueError("full and totals_only cannot both be enabled")
     impute = bool(estimate)
     refbcf = estimate
     parallel = ntasks > 1
@@ -144,11 +152,13 @@ def score_bcf(
             logging.info(
                 f"Core {core_id} starting batch {batch_idx} for contigs: {contigs_in_batch}"
             )
-            result = process_batch(batch, bcf_files, samples, col, impute, refbcf)
+            result = process_batch(batch, bcf_files, samples, col, impute, refbcf,
+                                   totals_only=totals_only, fetch_mode=fetch_mode)
             logging.info(f"Core {core_id} finished batch {batch_idx}")
             return result
 
-        results = Parallel(n_jobs=ntasks, backend="loky", verbose=10)(
+        results = Parallel(n_jobs=ntasks, backend="loky", verbose=10,
+                           return_as="generator", pre_dispatch=ntasks, batch_size=1)(
             delayed(logged_process_batch)(
                 batch, bcf_files, samples, col, impute, refbcf, idx
             )
@@ -156,13 +166,14 @@ def score_bcf(
         )
     else:
         results = (
-            process_batch(batch, bcf_files, samples, col, impute, refbcf)
+            process_batch(batch, bcf_files, samples, col, impute, refbcf,
+                          totals_only=totals_only, fetch_mode=fetch_mode)
             for batch in batches
         )
 
     # Aggregate results
-    var_out_list = None if full else []
-    var_names = None if full else []
+    var_out_list = None if full or totals_only else []
+    var_names = None if full or totals_only else []
     total_genotyped, total_imputed, total_missing = 0, 0, 0
     prs = np.zeros(len(samples), dtype=float)
 
@@ -203,7 +214,7 @@ def score_bcf(
                     variant_matrix_file, sep="\t", index=True, header=False
                 )
 
-        if not full:
+        if not full and not totals_only:
             var_out_list.extend(batch_results)
             var_names.extend(batch_names)
 
@@ -214,7 +225,7 @@ def score_bcf(
         variant_matrix_file.close()
 
     # Build final output
-    if full:
+    if full or totals_only:
         score_out = pd.DataFrame({"sum": prs}, index=pd.Index(samples, name="IID"))
     else:
         if var_out_list:

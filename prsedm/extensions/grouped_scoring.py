@@ -58,6 +58,7 @@ def score_grouped(bed, config, full=False, variant_log_path=None, prs_name=None)
                 variant_log_path=variant_log_path,
                 prs_name=group,
                 full=False,
+                totals_only=True,
             )
 
             # score_bcf returns a single column named 'sum'
